@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Data, Checkpoints & Training Runs
+data/raw/
+data/processed/
+data/cache/
+checkpoints/*.pt
+checkpoints/*.onnx
+runs/
+report_artifacts/*.png
+report_artifacts/*.csv
+report_artifacts/*.tex
+report_artifacts/*.json
+
+# Secrets & IDE
+.env
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

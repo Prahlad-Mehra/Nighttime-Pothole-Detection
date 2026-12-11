@@ -1,0 +1,178 @@
+# Master Hyperparameter & Experiment Configuration
+# Hardware-specific batch size / workers are auto-adjusted at runtime by src/utils/reproducibility.py
+
+project:
+  name: "illumination-adaptive-nighttime-pothole-detection"
+  default_seeds: [42]
+  imgsz: 640
+  conf_eval: 0.001
+  conf_infer: 0.25
+  iou_nms: 0.60
+
+# Self-supervised Zero-DCE++ (M2 & M3 Branch C)
+zero_dce:
+  epochs: 15
+  batch_size: 16
+  lr: 1.0e-4
+  weight_decay: 1.0e-4
+  grad_clip_norm: 0.1
+  img_size: 256
+  num_iterations: 8
+  exposure_target: 0.6
+  loss_weights:
+    spatial: 1.0
+    exposure: 10.0
+    color: 5.0
+    illumination_tv: 200.0
+
+# Adaptive Router (Novelty 1)
+adaptive_router:
+  tau_high: 105.0
+  tau_glare: 0.04
+  glare_v_thresh: 235
+  glare_s_thresh: 40
+  clahe_glare_clip: 1.5
+  clahe_m1_clip: 2.0
+  clahe_tile_grid: [8, 8]
+  bilateral_d: 5
+  bilateral_sigma_color: 35.0
+  bilateral_sigma_space: 35.0
+
+# Physics-Informed Night Augmentation (Stage 1)
+night_aug:
+  apply_prob: 0.50
+  gamma_range: [1.8, 3.2]
+  headlight_prob: 0.70
+  noise_prob: 0.65
+  motion_blur_prob: 0.45
+  blur_kernels: [3, 5, 7]
+
+# Stage 1: Shared Daytime + Synthetic Night Pretraining
+stage1:
+  model: "yolo11n.pt"
+  epochs: 40
+  optimizer: "AdamW"
+  lr0: 1.0e-3
+  lrf: 0.01          # final LR = lr0 * lrf = 1e-5
+  cos_lr: true
+  weight_decay: 5.0e-4
+  warmup_epochs: 3.0
+  close_mosaic: 10
+
+# Stage 2: Aligned Real-Night Fine-Tuning (M0, M1, M2, M3)
+stage2:
+  epochs: 35
+  freeze_epochs: 8
+  freeze_layers: 5   # layers 0..4
+  close_mosaic: 10   # disable mosaic/mixup for epochs 26..35
+  optimizer: "AdamW"
+  lr0: 3.0e-4
+  lrf: 0.05
+  cos_lr: true
+  weight_decay: 5.0e-4
+  warmup_epochs: 2.0
+
+# Bučko 2-Fold Video Cross-Validation
+bucko_cv:
+  epochs: 25
+  freeze_epochs: 5
+  freeze_layers: 5
+  close_mosaic: 5
+  lr0: 3.0e-4
+  lrf: 0.05
+
+# Tracking & IPM (Novelty 3)
+tracking:
+  track_high_thresh: 0.45
+  track_low_thresh: 0.10
+  new_track_thresh: 0.50
+  match_thresh: 0.80
+  track_buffer: 30
+  hysteresis_window: 5       # K = 5 frames
+  hysteresis_min_hits: 3     # >= 3/5 frames
+
+ipm:
+  # Default normalized dashcam road trapezoid (can be recalibrated per camera)
+  src_norm_points:
+    - [0.32, 0.62]   # top-left
+    - [0.68, 0.62]   # top-right
+    - [0.95, 0.96]   # bottom-right
+    - [0.05, 0.96]   # bottom-left
+  # Physical ground patch represented by trapezoid (width x depth in meters)
+  ground_width_m: 3.6
+  ground_depth_m: 12.0
+
+# Model Variants Registry
+models:
+  M0:
+    name: "M0_Raw_RGB"
+    pipeline: "m0"
+    use_wtconv: false
+    description: "YOLO11n trained & evaluated on raw RGB nighttime frames"
+  M1:
+    name: "M1_Classical_CLAHE"
+    pipeline: "m1"
+    use_wtconv: false
+    description: "YOLO11n with 3x3 Median Filter + LAB CLAHE"
+  M2:
+    name: "M2_ZeroDCE_Unconditional"
+    pipeline: "m2"
+    use_wtconv: false
+    description: "YOLO11n with unconditional Zero-DCE++ enhancement"
+  M3:
+    name: "M3_Adaptive_WTConv"
+    pipeline: "m3"
+    use_wtconv: true
+    description: "YOLO11n-WTConv with Rec. 601 Luminance & HSV Glare Adaptive Router"
+
+# Ablation Study (A0 - A6)
+ablations:
+  A0:
+    description: "Night-only YOLO11n (no Stage 1 pretraining, raw RGB)"
+    stage1: false
+    night_aug: false
+    pipeline: "m0"
+    use_wtconv: false
+    use_tracker: false
+  A1:
+    description: "Two-stage M0 (Day RDD2022 pretrain, no night aug, raw RGB)"
+    stage1: true
+    night_aug: false
+    pipeline: "m0"
+    use_wtconv: false
+    use_tracker: false
+  A2:
+    description: "Two-stage M0 + Physics-informed Night Augmentation"
+    stage1: true
+    night_aug: true
+    pipeline: "m0"
+    use_wtconv: false
+    use_tracker: false
+  A3:
+    description: "A2 + Unconditional Zero-DCE++ (M2)"
+    stage1: true
+    night_aug: true
+    pipeline: "m2"
+    use_wtconv: false
+    use_tracker: false
+  A4:
+    description: "A2 + Adaptive Router (without WTConv)"
+    stage1: true
+    night_aug: true
+    pipeline: "m3"
+    use_wtconv: false
+    use_tracker: false
+  A5:
+    description: "A4 + WTConv Frequency Neck (M3 Single-Frame)"
+    stage1: true
+    night_aug: true
+    pipeline: "m3"
+    use_wtconv: true
+    use_tracker: false
+  A6:
+    description: "A5 + ByteTrack K=5 Hysteresis Temporal Tracker (Full M3)"
+    stage1: true
+    night_aug: true
+    pipeline: "m3"
+    use_wtconv: true
+    use_tracker: true

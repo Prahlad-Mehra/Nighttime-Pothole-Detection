@@ -1,0 +1,61 @@
+# Unified Dataset Configuration for Illumination-Adaptive Nighttime Pothole Detection
+# All relative paths are resolved against PROJECT_ROOT via configs/paths.py
+
+classes:
+  0: pothole
+
+sources:
+  rdd2022:
+    figshare_article_id: 21431547
+    doi: "10.6084/m9.figshare.21431547"
+    target_class_xml: "D40"
+    background_sample_count: 500
+    train_ratio: 0.85
+    val_ratio: 0.15
+    seed: 42
+
+  bucko_2022:
+    figshare_article_id: 21214400
+    doi: "10.6084/m9.figshare.21214400"
+    conditions:
+      - Clear_weather
+      - Sunset
+      - Evening
+      - Night
+      - Rain
+    low_light_conditions:
+      - Sunset
+      - Evening
+      - Night
+      - Rain
+    num_video_folds: 2
+    seed: 42
+
+  pothole_at_night:
+    roboflow_workspace: "laura-hjwf7"
+    roboflow_project: "pothole-at-night"
+    roboflow_version: 1
+    export_format: "yolov8"
+
+splits:
+  night_unified:
+    train_ratio: 0.70
+    val_ratio: 0.15
+    test_ratio: 0.15
+    seed: 42
+  hard_negatives:
+    target_count: 300
+    seed: 42
+
+# Rec. 601 Luminance (L = 0.299R + 0.587G + 0.114B) & HSV Glare Regime Tagging
+illumination_regimes:
+  glare_v_thresh: 235
+  glare_s_thresh: 40
+  glare_ratio_thresh: 0.04
+  dark_luminance_thresh: 45.0
+  urban_luminance_thresh: 110.0
+  names:
+    - wet_glare
+    - unlit_rural
+    - urban_streetlight
+    - dusk_twilight
