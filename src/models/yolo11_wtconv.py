@@ -119,8 +119,10 @@ def register_wtconv_with_ultralytics() -> None:
 
 
 def transfer_matching_weights(target_model: nn.Module, source_weights_path: Path) -> Tuple[int, int]:
-    """Transfer all shape-matching backbone & neck weights from a standard YOLO11n checkpoint.
+    """Transfer all backbone (0..10) & shifted neck/head (14..26 <- 11..23) weights cleanly.
 
+    CRITICAL: Shifted head layers (dst_idx >= 14) MUST map exclusively from src_idx = dst_idx - 3
+    (never direct key match, because e.g. dst model.16 != src model.16).
     Returns (num_transferred_tensors, total_target_tensors).
     """
     from ultralytics import YOLO
@@ -129,26 +131,24 @@ def transfer_matching_weights(target_model: nn.Module, source_weights_path: Path
     src_sd = src_yolo.model.state_dict()
     dst_sd = target_model.state_dict()
 
-    # Map backbone layers 0..10 directly (identical indices between YOLO11n and YOLO11n-WTConv)
-    # and map shifted head layers (YOLO11n head index i >= 11 -> WTConv head index i + 3)
     transferred = 0
     new_sd = dict(dst_sd)
 
     for dst_key, dst_tensor in dst_sd.items():
-        if dst_key in src_sd and src_sd[dst_key].shape == dst_tensor.shape:
-            new_sd[dst_key] = src_sd[dst_key].clone()
-            transferred += 1
-            continue
-
-        # Attempt shifted head index mapping: model.{k}.* -> src model.{k-3}.*
         parts = dst_key.split(".")
         if len(parts) >= 3 and parts[0] == "model" and parts[1].isdigit():
             dst_idx = int(parts[1])
-            if dst_idx >= 14:
-                src_key = ".".join(["model", str(dst_idx - 3)] + parts[2:])
-                if src_key in src_sd and src_sd[src_key].shape == dst_tensor.shape:
-                    new_sd[dst_key] = src_sd[src_key].clone()
-                    transferred += 1
+            if dst_idx in (11, 12, 13):
+                # New WTConv frequency blocks — keep fresh near-identity initialization
+                continue
+            src_idx = dst_idx if dst_idx <= 10 else dst_idx - 3
+            src_key = ".".join(["model", str(src_idx)] + parts[2:])
+            if src_key in src_sd and src_sd[src_key].shape == dst_tensor.shape:
+                new_sd[dst_key] = src_sd[src_key].clone()
+                transferred += 1
+        elif dst_key in src_sd and src_sd[dst_key].shape == dst_tensor.shape:
+            new_sd[dst_key] = src_sd[dst_key].clone()
+            transferred += 1
 
     target_model.load_state_dict(new_sd, strict=True)
     logger.info("Transferred %d/%d matching tensors from %s -> YOLO11n-WTConv", transferred, len(dst_sd), source_weights_path)

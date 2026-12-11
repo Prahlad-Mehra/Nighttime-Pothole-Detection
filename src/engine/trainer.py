@@ -92,22 +92,38 @@ class TwoStageTrainer:
 
     @staticmethod
     def _export_onnx_safe(best_pt: Path, dst_onnx: Path, imgsz: int, is_wtconv: bool = False) -> Optional[Path]:
-        """Export a trained YOLO checkpoint to ONNX format."""
+        """Export a trained YOLO checkpoint to ONNX format (tries opset=17 then default opset)."""
         from ultralytics import YOLO
 
-        try:
-            if is_wtconv:
-                register_wtconv_with_ultralytics()
-            model = YOLO(str(best_pt))
-            exported = Path(model.export(format="onnx", imgsz=imgsz, simplify=False, opset=17))
-            if exported.exists():
-                dst_onnx.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(exported, dst_onnx)
-                logger.info("Exported ONNX model -> %s", dst_onnx)
-                return dst_onnx
-        except Exception as exc:
-            logger.warning("ONNX export failed for %s: %s", best_pt, exc)
+        if is_wtconv:
+            register_wtconv_with_ultralytics()
+
+        for opset in (17, None):
+            try:
+                model = YOLO(str(best_pt))
+                kwargs = {"format": "onnx", "imgsz": imgsz, "simplify": False}
+                if opset is not None:
+                    kwargs["opset"] = opset
+                exported = Path(model.export(**kwargs))
+                if exported.exists():
+                    dst_onnx.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(exported, dst_onnx)
+                    logger.info("Exported ONNX model -> %s", dst_onnx)
+                    return dst_onnx
+            except Exception as exc:
+                logger.warning("ONNX export (opset=%s) failed for %s: %s", opset, best_pt, exc)
         return None
+
+    @staticmethod
+    def _resume_train_safe(model, last_pt: Path) -> None:
+        """Resume Ultralytics training safely, handling checkpoints that already finished all epochs."""
+        try:
+            model.train(resume=True)
+        except AssertionError as exc:
+            if "nothing to resume" in str(exc).lower() or "finished" in str(exc).lower():
+                logger.info("Checkpoint %s already finished all epochs — proceeding to save best.pt.", last_pt)
+            else:
+                raise
 
     def train_stage1(
         self,
@@ -146,7 +162,7 @@ class TwoStageTrainer:
 
         if last_pt is not None:
             model = YOLO(str(last_pt))
-            model.train(resume=True)
+            self._resume_train_safe(model, last_pt)
         else:
             model = YOLO(str(s1_cfg["model"]))
             model.train(
@@ -223,7 +239,7 @@ class TwoStageTrainer:
             model = YOLO(str(last_pt))
             if freeze_epochs > 0:
                 model.add_callback("on_train_epoch_start", _make_backbone_freeze_callback(freeze_epochs, freeze_layers))
-            model.train(resume=True)
+            self._resume_train_safe(model, last_pt)
         else:
             if use_wtconv:
                 model = build_yolo11_wtconv(pretrained_weights=init_weights)

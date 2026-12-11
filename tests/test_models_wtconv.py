@@ -66,12 +66,29 @@ def test_yolo11n_wtconv_build_forward_transfer_save_reload_and_onnx(tmp_path: Pa
     assert comp["yolo11n_wtconv"]["wtconv_params"] > 0
     assert comp["delta"]["delta_params"] > 0
 
-    # 4. Weight transfer from a standard YOLO11n checkpoint
+    # 4. Weight transfer from a Stage-1 (nc=1) YOLO11n checkpoint — MUST transfer 100% of
+    #    base tensors with exact layer alignment (zero scrambled shifted head layers) and
+    #    preserve near-identical forward predictions at Epoch 0!
+    from ultralytics.nn.tasks import DetectionModel
+
     base_yolo = YOLO("yolo11n.yaml")
-    base_ckpt = tmp_path / "base_yolo11n.pt"
+    base_yolo.model = DetectionModel("yolo11n.yaml", nc=1, verbose=False)
+    base_yolo.model.eval()
+    base_ckpt = tmp_path / "base_yolo11n_nc1.pt"
     base_yolo.save(str(base_ckpt))
+
     transferred, total = transfer_matching_weights(wt_yolo.model, base_ckpt)
-    assert transferred > 150, f"Expected >150 transferred tensors from YOLO11n, got {transferred}/{total}"
+    base_tensor_count = len(base_yolo.model.state_dict())
+    assert transferred == base_tensor_count, f"Expected exact {base_tensor_count} transferred tensors, got {transferred}/{total}"
+
+    # Verify Epoch-0 near-identity equivalence (WTConv res_scale=1e-3 preserves pretrained features)
+    wt_yolo.model.eval()
+    with torch.inference_mode():
+        probe = torch.randn(1, 3, 320, 320)
+        base_out = base_yolo.model(probe)[0]
+        wt_out = wt_yolo.model(probe)[0]
+    rel_diff = float((base_out - wt_out).abs().mean() / (base_out.abs().mean() + 1e-6))
+    assert rel_diff < 0.05, f"YOLO11n-WTConv diverged too far from base YOLO11n at epoch 0: rel_diff={rel_diff:.4f}"
 
     # 5. Checkpoint save -> reload roundtrip
     wt_ckpt = tmp_path / "m3_wtconv_test.pt"

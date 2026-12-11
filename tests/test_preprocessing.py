@@ -84,7 +84,8 @@ def test_zero_dce_architecture_losses_and_micro_train(tmp_path: Path):
 
 def test_glare_suppressor_reduces_specular_blob():
     img = np.full((160, 200, 3), 35, dtype=np.uint8)
-    cv2.circle(img, (100, 80), 18, (255, 255, 255), -1)  # Bright white oncoming glare spot
+    # Specular oncoming glare / wet road reflection in lower road ROI (y >= 48)
+    cv2.circle(img, (100, 110), 16, (255, 255, 255), -1)
 
     gs = GlareSuppressor()
     mask = gs.build_glare_mask(img)
@@ -93,7 +94,7 @@ def test_glare_suppressor_reduces_specular_blob():
     out = gs.suppress(img)
     assert out.shape == img.shape and out.dtype == np.uint8
     # Specular center should be significantly attenuated by Telea inpainting
-    assert out[80, 100].mean() < 200.0
+    assert out[110, 100].mean() < 200.0
 
 
 def test_adaptive_router_three_branches_and_fast_gate(tmp_path: Path):
@@ -106,9 +107,9 @@ def test_adaptive_router_three_branches_and_fast_gate(tmp_path: Path):
     assert dec_a.branch == AdaptiveIlluminationRouter.BRANCH_BYPASS
     assert np.array_equal(out_a, bright)
 
-    # Branch B: Wet-asphalt specular glare (>4% bright low-saturation pixels)
+    # Branch B: Wet-asphalt specular glare in road ROI (>4% bright low-saturation pixels)
     glare = np.full((320, 480, 3), 30, dtype=np.uint8)
-    glare[40:140, 100:260] = (255, 255, 255)  # ~10.4% glare
+    glare[150:260, 100:260] = (255, 255, 255)
     out_b, dec_b = router.process(glare)
     assert dec_b.branch == AdaptiveIlluminationRouter.BRANCH_GLARE
     assert out_b.shape == glare.shape

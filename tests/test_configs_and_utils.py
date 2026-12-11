@@ -49,6 +49,15 @@ def test_pipeline_cache_dir_mapping():
 
 
 def test_hardware_profile_adaptation():
+    a100 = get_hardware_profile(override_vram_gb=40.0)
+    assert a100.batch_size == 32
+    assert a100.workers == 8
+    assert a100.amp is True
+
+    l4 = get_hardware_profile(override_vram_gb=24.0)
+    assert l4.batch_size == 24
+    assert l4.workers == 4
+
     t4 = get_hardware_profile(override_vram_gb=15.0)
     assert t4.batch_size == 16
     assert t4.workers == 4

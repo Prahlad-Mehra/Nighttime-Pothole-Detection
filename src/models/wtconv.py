@@ -122,7 +122,9 @@ class WTConv(nn.Module):
             nn.Conv2d(self.c1, self.c2, kernel_size=1, bias=False),
             nn.BatchNorm2d(self.c2),
         )
-        self.res_scale = nn.Parameter(torch.ones(1, self.c2, 1, 1) * 0.25)
+        # Near-zero residual scale so WTConv starts as exact identity when injected
+        # into pretrained YOLO11n weights while retaining non-zero gradient flow on Step 1
+        self.res_scale = nn.Parameter(torch.full((1, self.c2, 1, 1), 1e-3, dtype=torch.float32))
 
         if self.c1 != self.c2:
             self.shortcut: nn.Module = nn.Sequential(
@@ -143,5 +145,6 @@ class WTConv(nn.Module):
         hh_f = self.dw_hh(hh) * self.band_scale[3]
 
         reconstructed = self.idwt(ll_f, lh_f, hl_f, hh_f, orig_size=orig_size)
-        fused = self.pw_fuse(reconstructed)
-        return self.act(self.shortcut(x) + self.res_scale * fused)
+        fused = self.act(self.pw_fuse(reconstructed))
+        # Preserve raw pretrained backbone features (including negative values) via clean residual add
+        return self.shortcut(x) + self.res_scale * fused

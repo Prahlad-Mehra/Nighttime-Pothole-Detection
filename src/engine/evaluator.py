@@ -317,54 +317,83 @@ def benchmark_latency_fps(
     warmup: int = 5,
     repeats: int = 30,
 ) -> Dict[str, float]:
-    """Measure average Preprocess ms, PyTorch FP16 Detector ms/FPS, and ONNX Runtime ms/FPS."""
+    """Measure average Preprocess ms, PyTorch FP16 Detector ms/FPS, and ONNX Runtime ms/FPS.
+
+    Sample frames are resized to detector input resolution (max side = imgsz) before
+    timing preprocessing, matching real-time embedded/dashcam deployment pipelines.
+    """
     if not sample_images:
-        sample_images = [np.random.randint(0, 255, (640, 640, 3), dtype=np.uint8)]
+        bench_images = [np.random.randint(0, 255, (imgsz, imgsz, 3), dtype=np.uint8)]
+    else:
+        bench_images = []
+        for im in sample_images:
+            h, w = im.shape[:2]
+            if max(h, w) > imgsz:
+                scale = imgsz / float(max(h, w))
+                im = cv2.resize(im, (max(1, int(round(w * scale))), max(1, int(round(h * scale)))), interpolation=cv2.INTER_AREA)
+            bench_images.append(im)
 
     device = get_torch_device()
     use_half = device.type == "cuda"
 
-    # 1. Preprocessing timing
+    # 1. Preprocessing timing at detector resolution
     pre_ms = 0.0
     if preprocessor is not None:
         for i in range(warmup):
-            _ = preprocessor(sample_images[i % len(sample_images)])
+            _ = preprocessor(bench_images[i % len(bench_images)])
+        if device.type == "cuda":
+            torch.cuda.synchronize()
         t0 = time.perf_counter()
         for i in range(repeats):
-            _ = preprocessor(sample_images[i % len(sample_images)])
+            _ = preprocessor(bench_images[i % len(bench_images)])
+        if device.type == "cuda":
+            torch.cuda.synchronize()
         pre_ms = (time.perf_counter() - t0) * 1000.0 / repeats
 
     # 2. PyTorch detector timing
     for i in range(warmup):
-        yolo_model.predict(source=sample_images[i % len(sample_images)], imgsz=imgsz, half=use_half, verbose=False)
+        yolo_model.predict(source=bench_images[i % len(bench_images)], imgsz=imgsz, half=use_half, verbose=False)
     if device.type == "cuda":
         torch.cuda.synchronize()
     t0 = time.perf_counter()
     for i in range(repeats):
-        yolo_model.predict(source=sample_images[i % len(sample_images)], imgsz=imgsz, half=use_half, verbose=False)
+        yolo_model.predict(source=bench_images[i % len(bench_images)], imgsz=imgsz, half=use_half, verbose=False)
     if device.type == "cuda":
         torch.cuda.synchronize()
     pt_det_ms = (time.perf_counter() - t0) * 1000.0 / repeats
     pt_total_fps = 1000.0 / max(1e-6, pre_ms + pt_det_ms)
 
-    # 3. ONNX Runtime timing (if available)
+    # 3. ONNX Runtime timing (try CUDA EP first, cleanly fallback to CPU EP)
     onnx_det_ms = 0.0
     onnx_total_fps = 0.0
     if onnx_path is not None and Path(onnx_path).exists():
         try:
             import onnxruntime as ort
 
-            providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if device.type == "cuda" else ["CPUExecutionProvider"]
-            sess = ort.InferenceSession(str(onnx_path), providers=providers)
-            in_name = sess.get_inputs()[0].name
-            dummy = np.random.rand(1, 3, imgsz, imgsz).astype(np.float32)
-            for _ in range(warmup):
-                sess.run(None, {in_name: dummy})
-            t0 = time.perf_counter()
-            for _ in range(repeats):
-                sess.run(None, {in_name: dummy})
-            onnx_det_ms = (time.perf_counter() - t0) * 1000.0 / repeats
-            onnx_total_fps = 1000.0 / max(1e-6, pre_ms + onnx_det_ms)
+            avail = ort.get_available_providers()
+            provider_attempts = []
+            if device.type == "cuda" and "CUDAExecutionProvider" in avail:
+                provider_attempts.append(["CUDAExecutionProvider", "CPUExecutionProvider"])
+            provider_attempts.append(["CPUExecutionProvider"])
+
+            sess = None
+            for provs in provider_attempts:
+                try:
+                    sess = ort.InferenceSession(str(onnx_path), providers=provs)
+                    break
+                except Exception as inner_exc:
+                    logger.warning("ONNX Runtime provider %s failed: %s", provs, inner_exc)
+
+            if sess is not None:
+                in_name = sess.get_inputs()[0].name
+                dummy = np.random.rand(1, 3, imgsz, imgsz).astype(np.float32)
+                for _ in range(warmup):
+                    sess.run(None, {in_name: dummy})
+                t0 = time.perf_counter()
+                for _ in range(repeats):
+                    sess.run(None, {in_name: dummy})
+                onnx_det_ms = (time.perf_counter() - t0) * 1000.0 / repeats
+                onnx_total_fps = 1000.0 / max(1e-6, pre_ms + onnx_det_ms)
         except Exception as exc:
             logger.warning("ONNX Runtime benchmark skipped for %s: %s", onnx_path, exc)
 

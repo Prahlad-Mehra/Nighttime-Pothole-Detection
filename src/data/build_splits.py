@@ -52,11 +52,14 @@ def compute_illumination_metrics(
     image_bgr: np.ndarray,
     glare_v_thresh: int = 235,
     glare_s_thresh: int = 40,
+    road_roi_top_frac: float = 0.30,
 ) -> Tuple[float, float]:
-    """Compute Rec. 601 mean luminance L (0-255) and HSV specular glare ratio R_glare.
+    """Compute Rec. 601 mean luminance L (0-255) and road-ROI HSV specular glare ratio R_glare.
 
     L = 0.299*R + 0.587*G + 0.114*B
-    R_glare = mean(V > glare_v_thresh & S < glare_s_thresh)
+    R_glare = mean(V > glare_v_thresh & S < glare_s_thresh) evaluated on the lower road ROI
+              (excluding top sky/overhead streetlamp region) so dry streetlit frames are not
+              falsely flagged as wet-asphalt glare.
     """
     if image_bgr is None or image_bgr.ndim != 3 or image_bgr.shape[2] != 3:
         raise ValueError("Expected BGR uint8 image with shape (H, W, 3)")
@@ -67,7 +70,10 @@ def compute_illumination_metrics(
     r = image_bgr[:, :, 2].astype(np.float32)
     luminance = float((0.299 * r + 0.587 * g + 0.114 * b).mean())
 
-    hsv = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2HSV)
+    h = image_bgr.shape[0]
+    y0 = int(round(h * road_roi_top_frac)) if h >= 20 else 0
+    roi = image_bgr[y0:, :, :]
+    hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
     s_chan = hsv[:, :, 1]
     v_chan = hsv[:, :, 2]
     glare_mask = (v_chan > glare_v_thresh) & (s_chan < glare_s_thresh)
@@ -325,19 +331,29 @@ def extract_bucko_video_id(filename: str, condition: str = "") -> str:
     return prefix
 
 
-def _infer_bucko_condition(path: Path) -> str:
-    """Infer one of the 5 Bučko weather/lighting conditions from directory or file path."""
-    path_str = path.as_posix().lower()
-    if "rain" in path_str:
+def _infer_bucko_condition(path: Path, raw_bucko_dir: Optional[Path] = None) -> str:
+    """Infer one of the 5 Bučko weather/lighting conditions using ONLY the relative path inside Bučko.
+
+    Avoids false matches against ancestor repository folder names such as 'Nighttime-Pothole-Detection'.
+    """
+    if raw_bucko_dir is not None:
+        try:
+            rel_str = path.relative_to(raw_bucko_dir).as_posix().lower()
+        except ValueError:
+            rel_str = "/".join(path.parts[-3:]).lower()
+    else:
+        rel_str = "/".join(path.parts[-3:]).lower()
+
+    if "rain" in rel_str:
         return "Rain"
-    if "night" in path_str:
-        return "Night"
-    if "evening" in path_str:
-        return "Evening"
-    if "sunset" in path_str:
-        return "Sunset"
-    if "clear" in path_str:
+    if "clear" in rel_str:
         return "Clear_weather"
+    if "sunset" in rel_str:
+        return "Sunset"
+    if "evening" in rel_str:
+        return "Evening"
+    if "night" in rel_str:
+        return "Night"
     return "Night"
 
 
@@ -361,7 +377,7 @@ def collect_bucko_samples(raw_bucko_dir: Path) -> List[SampleRecord]:
         ]
         lbl_path = next((c for c in candidates if c.exists()), None)
         boxes = parse_yolo_txt(lbl_path, force_class_zero=True) if lbl_path else []
-        condition = _infer_bucko_condition(img_path)
+        condition = _infer_bucko_condition(img_path, raw_bucko_dir=raw_bucko_dir)
         video_id = extract_bucko_video_id(img_path.name, condition=condition)
 
         samples.append(

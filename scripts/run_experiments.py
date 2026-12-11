@@ -72,13 +72,20 @@ def _build_preprocessors(zero_dce_ckpt: Path) -> Dict[str, Optional[object]]:
 
 def _draw_detections(image_bgr: np.ndarray, model, conf: float = 0.25) -> np.ndarray:
     vis = image_bgr.copy()
+    h, w = vis.shape[:2]
+    thick = max(3, int(round(min(h, w) / 140)))
+    font_scale = max(0.85, min(h, w) / 420.0)
     res = model.predict(source=image_bgr, imgsz=640, conf=conf, iou=0.60, verbose=False)
     boxes = res[0].boxes
     if boxes is not None and len(boxes) > 0:
         for box, score in zip(boxes.xyxy.cpu().numpy(), boxes.conf.cpu().numpy()):
             x1, y1, x2, y2 = [int(round(v)) for v in box]
-            cv2.rectangle(vis, (x1, y1), (x2, y2), (0, 255, 0), 2)
-            cv2.putText(vis, f"{score:.2f}", (x1, max(16, y1 - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
+            label = f"{score:.2f}"
+            cv2.rectangle(vis, (x1, y1), (x2, y2), (0, 255, 0), thick)
+            (tw, th), baseline = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, thick)
+            ty = max(th + 8, y1 - 4)
+            cv2.rectangle(vis, (x1, ty - th - 6), (x1 + tw + 8, ty + baseline), (0, 0, 0), -1)
+            cv2.putText(vis, label, (x1 + 4, ty - 2), cv2.FONT_HERSHEY_SIMPLEX, font_scale, (0, 255, 0), thick)
     return vis
 
 
@@ -229,18 +236,24 @@ def run_for_seed(seed: int, args: argparse.Namespace) -> None:
     # 4. Stepwise Ablation Study (A0 -> A6)
     ablation_rows: List[Dict] = []
     if not args.skip_ablations:
+        def _eval_or_load(name: str, ckpt: Path, pipe: str, is_wt: bool, prep=None) -> Dict:
+            ej = REPORT_ARTIFACTS_DIR / f"eval_{name}_seed{seed}.json"
+            if args.resume and ej.exists():
+                return json.loads(ej.read_text(encoding="utf-8"))
+            return evaluate_model_complete(name, ckpt, pipe, is_wt, preprocessor=prep, seed=seed)
+
         # A0: Night-only YOLO11n (no Stage 1)
         a0_out = trainer.train_stage2_variant("A0_night_only", "m0", False, init_weights=None, seed=seed, resume=args.resume, export_onnx=False)
-        a0_eval = evaluate_model_complete("A0_night_only", a0_out["best_pt"], "m0", False, seed=seed)
+        a0_eval = _eval_or_load("A0_night_only", a0_out["best_pt"], "m0", False)
 
         # A1: Two-stage Day-only (no NightAug) -> Raw M0
         s1_day_ckpt = trainer.train_stage1(seed=seed, use_night_aug=False, resume=args.resume)
         a1_out = trainer.train_stage2_variant("A1_day_no_aug", "m0", False, init_weights=s1_day_ckpt, seed=seed, resume=args.resume, export_onnx=False)
-        a1_eval = evaluate_model_complete("A1_day_no_aug", a1_out["best_pt"], "m0", False, seed=seed)
+        a1_eval = _eval_or_load("A1_day_no_aug", a1_out["best_pt"], "m0", False)
 
         # A4: Adaptive Router WITHOUT WTConv
         a4_out = trainer.train_stage2_variant("A4_router_only", "m3", False, init_weights=stage1_ckpt, seed=seed, resume=args.resume, export_onnx=False)
-        a4_eval = evaluate_model_complete("A4_router_only", a4_out["best_pt"], "m3", False, preprocessor=preprocessors["M3"], seed=seed)
+        a4_eval = _eval_or_load("A4_router_only", a4_out["best_pt"], "m3", False, prep=preprocessors["M3"])
 
         def _row(code: str, desc: str, rep: Dict, extra_note: str = "") -> Dict:
             ov = rep.get("overall", {})

@@ -75,6 +75,8 @@ class AdaptiveIlluminationRouter:
             s_thresh=self.glare_s_thresh,
             clahe_clip_limit=clahe_glare_clip,
         )
+        # Gentle LAB CLAHE used after Zero-DCE++ in Branch C to preserve sharp asphalt crack edges
+        self._shadow_clahe = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8))
         self._zero_dce = zero_dce_enhancer
         self._zero_dce_ckpt = zero_dce_ckpt
 
@@ -125,7 +127,10 @@ class AdaptiveIlluminationRouter:
         gray = cv2.cvtColor(probe, cv2.COLOR_BGR2GRAY)
         luminance = float(gray.mean())
 
-        hsv = cv2.cvtColor(probe, cv2.COLOR_BGR2HSV)
+        # Evaluate specular glare strictly on lower 70% road ROI (excluding sky/overhead streetlamps)
+        ph = probe.shape[0]
+        y0 = int(round(ph * 0.30)) if ph >= 20 else 0
+        hsv = cv2.cvtColor(probe[y0:, :, :], cv2.COLOR_BGR2HSV)
         glare_mask = (hsv[:, :, 2] > self.glare_v_thresh) & (hsv[:, :, 1] < self.glare_s_thresh)
         glare_ratio = float(glare_mask.mean())
         gate_ms = (time.perf_counter() - t0) * 1000.0
@@ -188,13 +193,13 @@ class AdaptiveIlluminationRouter:
         elif branch == self.BRANCH_GLARE:
             out = self.glare_suppressor.suppress(image_bgr)
         else:
+            # Deep shadow lift: Zero-DCE++ illumination recovery + gentle LAB CLAHE
+            # (preserves crisp pavement crack edges rather than heavy bilateral blurring)
             lifted = self.zero_dce.enhance(image_bgr)
-            out = cv2.bilateralFilter(
-                lifted,
-                d=self.bilateral_d,
-                sigmaColor=self.bilateral_sigma_color,
-                sigmaSpace=self.bilateral_sigma_space,
-            )
+            lab = cv2.cvtColor(lifted, cv2.COLOR_BGR2LAB)
+            l_chan, a_chan, b_chan = cv2.split(lab)
+            l_eq = self._shadow_clahe.apply(l_chan)
+            out = cv2.cvtColor(cv2.merge((l_eq, a_chan, b_chan)), cv2.COLOR_LAB2BGR)
 
         total_ms = (time.perf_counter() - t_start) * 1000.0
         decision = RoutingDecision(

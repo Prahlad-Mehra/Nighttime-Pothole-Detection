@@ -182,13 +182,31 @@ def download_pothole_at_night(
         )
 
     from roboflow import Roboflow
+    import shutil
 
     out_dir.mkdir(parents=True, exist_ok=True)
     rf = Roboflow(api_key=key)
     project = rf.workspace(workspace).project(project_name)
     dataset = project.version(version).download(export_format, location=str(out_dir))
-    logger.info("Downloaded Roboflow dataset to %s", getattr(dataset, "location", out_dir))
-    marker.write_text("ok\n", encoding="utf-8")
+    actual_loc = Path(getattr(dataset, "location", out_dir)).resolve()
+
+    if actual_loc != out_dir.resolve() and actual_loc.exists():
+        logger.info("Moving Roboflow download from %s -> %s", actual_loc, out_dir)
+        for item in actual_loc.iterdir():
+            dst = out_dir / item.name
+            if dst.exists():
+                if dst.is_dir():
+                    shutil.rmtree(dst)
+                else:
+                    dst.unlink()
+            shutil.move(str(item), str(dst))
+
+    img_count = sum(1 for p in out_dir.rglob("*") if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".png"})
+    logger.info("Downloaded Roboflow dataset to %s (%d images)", out_dir, img_count)
+    if img_count > 0:
+        marker.write_text("ok\n", encoding="utf-8")
+    else:
+        logger.warning("Roboflow download completed with 0 images in %s — check API key / project access.", out_dir)
     return out_dir
 
 

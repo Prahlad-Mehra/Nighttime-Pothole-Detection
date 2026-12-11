@@ -10,6 +10,7 @@ import pandas as pd
 
 from src.data.build_splits import (
     SampleRecord,
+    _infer_bucko_condition,
     build_bucko_video_folds,
     build_hard_negatives,
     build_night_unified_dataset,
@@ -106,6 +107,20 @@ def test_bucko_video_id_and_zero_leakage_2fold(tmp_path: Path):
         assert train_vids.isdisjoint(val_vids), "Sequential frames from same video leaked across train/val!"
 
 
+def test_bucko_condition_not_hijacked_by_repo_name(tmp_path: Path):
+    # Regression test: ancestor path containing "Nighttime-Pothole-Detection" must NOT hijack conditions!
+    raw_bucko = tmp_path / "Nighttime-Pothole-Detection" / "data" / "raw" / "bucko_2022"
+    for folder, expected in [
+        ("Clear_weather", "Clear_weather"),
+        ("Sunset", "Sunset"),
+        ("Evening", "Evening"),
+        ("Night", "Night"),
+        ("Rain", "Rain"),
+    ]:
+        p = raw_bucko / folder / "Vid_01_0001.jpg"
+        assert _infer_bucko_condition(p, raw_bucko_dir=raw_bucko) == expected
+
+
 def test_illumination_metrics_and_four_regimes():
     # 1. Unlit rural: dark frame
     dark = np.full((100, 100, 3), 20, dtype=np.uint8)
@@ -113,8 +128,9 @@ def test_illumination_metrics_and_four_regimes():
     assert lum < 25.0 and glare < 0.001
     assert classify_illumination_regime(lum, glare) == "unlit_rural"
 
-    # 2. Urban streetlight: medium luminance
+    # 2. Urban streetlight: medium luminance (+ bright sky lamp at top y<25 must NOT trigger road glare!)
     urban = np.full((100, 100, 3), 75, dtype=np.uint8)
+    urban[0:20, 20:80] = (255, 255, 255)
     lum, glare = compute_illumination_metrics(urban)
     assert 45.0 <= lum < 110.0 and glare < 0.001
     assert classify_illumination_regime(lum, glare) == "urban_streetlight"
@@ -125,9 +141,9 @@ def test_illumination_metrics_and_four_regimes():
     assert lum >= 110.0 and glare < 0.001
     assert classify_illumination_regime(lum, glare) == "dusk_twilight"
 
-    # 4. Wet-asphalt specular glare: dark road + large white highlight (>4%)
+    # 4. Wet-asphalt specular glare: dark road + white highlight in lower road ROI (>4%)
     glare_img = np.full((100, 100, 3), 25, dtype=np.uint8)
-    glare_img[10:40, 10:40] = (255, 255, 255)  # 9% specular white pixels
+    glare_img[50:85, 20:60] = (255, 255, 255)
     lum, glare = compute_illumination_metrics(glare_img)
     assert glare > 0.04
     assert classify_illumination_regime(lum, glare) == "wet_glare"

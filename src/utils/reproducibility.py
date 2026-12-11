@@ -78,6 +78,30 @@ def get_hardware_profile(
         vram_gb = props.total_memory / (1024.0 ** 3)
         gpu_name = props.name
 
+    if vram_gb >= 32.0:
+        return HardwareProfile(
+            profile_name="colab_a100_high_vram",
+            device="0",
+            gpu_name=gpu_name,
+            vram_gb=round(vram_gb, 2),
+            batch_size=32,
+            nominal_batch_size=64,
+            workers=8,
+            amp=True,
+            use_disk_cache=True,
+        )
+    if vram_gb >= 20.0:
+        return HardwareProfile(
+            profile_name="colab_l4_high_vram",
+            device="0",
+            gpu_name=gpu_name,
+            vram_gb=round(vram_gb, 2),
+            batch_size=24,
+            nominal_batch_size=64,
+            workers=4,
+            amp=True,
+            use_disk_cache=True,
+        )
     if vram_gb >= 12.0:
         return HardwareProfile(
             profile_name="colab_t4_high_vram",

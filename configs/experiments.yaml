@@ -61,12 +61,12 @@ stage1:
 
 # Stage 2: Aligned Real-Night Fine-Tuning (M0, M1, M2, M3)
 stage2:
-  epochs: 35
-  freeze_epochs: 8
-  freeze_layers: 5   # layers 0..4
-  close_mosaic: 10   # disable mosaic/mixup for epochs 26..35
+  epochs: 40
+  freeze_epochs: 3
+  freeze_layers: 5   # layers 0..4 briefly stabilized then fully unfrozen for nighttime adaptation
+  close_mosaic: 10   # disable mosaic/mixup for final 10 epochs
   optimizer: "AdamW"
-  lr0: 3.0e-4
+  lr0: 5.0e-4
   lrf: 0.05
   cos_lr: true
   weight_decay: 5.0e-4
@@ -75,10 +75,10 @@ stage2:
 # Bučko 2-Fold Video Cross-Validation
 bucko_cv:
   epochs: 25
-  freeze_epochs: 5
+  freeze_epochs: 3
   freeze_layers: 5
   close_mosaic: 5
-  lr0: 3.0e-4
+  lr0: 5.0e-4
   lrf: 0.05
 
 # Tracking & IPM (Novelty 3)
